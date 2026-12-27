@@ -4,11 +4,18 @@ from pathlib import Path
 
 from yt_dlp import YoutubeDL
 
+from links import is_public
+
 FALLBACK_VIDEO_SELECTOR = "bestvideo*+bestaudio/bestvideo*"
 FALLBACK_VIDEO_SORT = ["res", "fps", "vcodec:h264"]
-MULTI_VIDEO_EXTRACTORS = {"Instagram", "InstagramStory", "Twitter"}
+# Elsewhere, several videos means a channel or playlist rather than a post.
+MULTI_VIDEO_EXTRACTORS = {"Instagram", "InstagramStory", "Twitter", "Reddit", "Bluesky", "Tumblr", "Facebook"}
 MAX_VIDEOS_PER_POST = 20
 CODEC_RANK = {"av01": 1, "vp9": 2, "vp09": 2, "avc1": 3}
+
+
+class AudioOnly(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -51,6 +58,9 @@ class Downloader:
         if len(videos) > 1:
             return []
         info = videos[0]
+        formats = info.get("formats") or []
+        if formats and all(fmt.get("vcodec") == "none" for fmt in formats):
+            raise AudioOnly
         return _best_option_per_quality(info.get("formats") or [], info.get("duration"))
 
     async def videos(self, url: str, option: VideoOption | None, directory: Path) -> list[MediaFile]:
@@ -77,13 +87,17 @@ class Downloader:
         return replace(media, path=media.path.rename(media.path.with_suffix(".m4a")))
 
     def _extract(self, url: str) -> dict:
-        with YoutubeDL(self._params) as ydl:
-            return ydl.extract_info(url, download=False)
+        return self._run(url, self._params, download=False)
+
+    def _run(self, url: str, params: dict, download: bool) -> dict:
+        if not is_public(url):
+            raise ValueError("Not a public address")
+        with YoutubeDL(params) as ydl:
+            return ydl.extract_info(url, download=download)
 
     def _download(self, url: str, directory: Path, params: dict) -> list[MediaFile]:
         params = {**self._params, **params, "outtmpl": str(directory / "%(id)s.%(ext)s")}
-        with YoutubeDL(params) as ydl:
-            info = ydl.extract_info(url, download=True)
+        info = self._run(url, params, download=True)
         return [_media_file(video) for video in _videos(info)]
 
 
@@ -92,14 +106,16 @@ def _skip_photos(info: dict, *, incomplete: bool = False) -> str | None:
     return "not a video" if "formats" in info and not info["formats"] else None
 
 
-def _videos(info: dict) -> list[dict]:
+def _videos(info: dict | None) -> list[dict]:
+    if info is None:
+        raise ValueError("No video at this link")
     if "entries" not in info:
         return [info]
-    if info.get("extractor_key") not in MULTI_VIDEO_EXTRACTORS:
-        raise ValueError("Playlists are not supported")
     videos = [entry for entry in info["entries"] if entry]
     if not videos:
         raise ValueError("No videos in this post")
+    if len(videos) > 1 and info.get("extractor_key") not in MULTI_VIDEO_EXTRACTORS:
+        raise ValueError("Playlists are not supported")
     return videos
 
 

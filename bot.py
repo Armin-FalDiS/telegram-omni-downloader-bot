@@ -15,7 +15,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 from access import AccessList, Member
 from config import COOKIES_PATH, DATABASE_PATH, MEGABYTE, Config, load_config
 from links import LinkKind, classify, normalize
-from media import Downloader, MediaFile, VideoOption
+from media import AudioOnly, Downloader, MediaFile, VideoOption
 
 MIN_CHOICE_QUALITY = 1080
 UPLOAD_TIMEOUT = 3600
@@ -119,6 +119,9 @@ class OmniBot:
         status = request.status
         try:
             options = await self._downloader.video_options(request.url)
+        except AudioOnly:
+            await self._send_audio(request)
+            return
         except Exception:
             logger.exception("Failed to read formats for %s", request.url)
             await status.edit_text("Couldn't get a video from this link.")
