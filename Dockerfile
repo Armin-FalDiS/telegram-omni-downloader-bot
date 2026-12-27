@@ -1,27 +1,16 @@
-FROM python:3.12-slim-trixie AS bot-api
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential cmake gperf git zlib1g-dev libssl-dev ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN git clone --recursive --depth 1 --shallow-submodules https://github.com/tdlib/telegram-bot-api.git /src \
-    && cmake -S /src -B /src/build -DCMAKE_BUILD_TYPE=Release \
-    && cmake --build /src/build --target telegram-bot-api -j"$(nproc)"
+FROM aiogram/telegram-bot-api:10.5@sha256:09925e0858a0efded7c597502e22d67e6ed31bdc9a12f4277e018f81f6505377 AS bot-api
 
 
-FROM python:3.12-slim-trixie
+FROM python:3.12-alpine
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg tini curl \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache bash curl deno ffmpeg libstdc++ openssl tini
 
-COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
-COPY --from=bot-api /src/build/telegram-bot-api /usr/local/bin/telegram-bot-api
+COPY --from=bot-api /usr/local/bin/telegram-bot-api /usr/local/bin/telegram-bot-api
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+COPY *.py entrypoint.sh ./
 
 ENV PYTHONUNBUFFERED=1 \
     TELEGRAM_API_URL=http://127.0.0.1:8081
