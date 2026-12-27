@@ -4,7 +4,10 @@ from pathlib import Path
 
 from yt_dlp import YoutubeDL
 
-FALLBACK_VIDEO_SELECTOR = "bestvideo*+bestaudio/best"
+FALLBACK_VIDEO_SELECTOR = "bestvideo*+bestaudio/bestvideo*"
+FALLBACK_VIDEO_SORT = ["res", "fps", "vcodec:h264"]
+MULTI_VIDEO_EXTRACTORS = {"Instagram", "InstagramStory", "Twitter"}
+MAX_VIDEOS_PER_POST = 20
 CODEC_RANK = {"av01": 1, "vp9": 2, "vp09": 2, "avc1": 3}
 
 
@@ -37,16 +40,23 @@ class Downloader:
             "no_warnings": True,
             "noprogress": True,
             "noplaylist": True,
+            "playlistend": MAX_VIDEOS_PER_POST,
+            "match_filter": _skip_photos,
             "cookiefile": cookies_file,
         }
 
     async def video_options(self, url: str) -> list[VideoOption]:
-        info = await asyncio.to_thread(self._extract, url)
+        """Quality options for a single video; empty when the post holds several."""
+        videos = _videos(await asyncio.to_thread(self._extract, url))
+        if len(videos) > 1:
+            return []
+        info = videos[0]
         return _best_option_per_quality(info.get("formats") or [], info.get("duration"))
 
-    async def video(self, url: str, option: VideoOption | None, directory: Path) -> MediaFile:
+    async def videos(self, url: str, option: VideoOption | None, directory: Path) -> list[MediaFile]:
         params = {
             "format": option.selector if option else FALLBACK_VIDEO_SELECTOR,
+            "format_sort": FALLBACK_VIDEO_SORT,
             "merge_output_format": "mp4",
             "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
         }
@@ -63,25 +73,45 @@ class Downloader:
                 {"key": "EmbedThumbnail"},
             ],
         }
-        media = await asyncio.to_thread(self._download, url, directory, params)
+        [media] = await asyncio.to_thread(self._download, url, directory, params)
         return replace(media, path=media.path.rename(media.path.with_suffix(".m4a")))
 
     def _extract(self, url: str) -> dict:
         with YoutubeDL(self._params) as ydl:
             return ydl.extract_info(url, download=False)
 
-    def _download(self, url: str, directory: Path, params: dict) -> MediaFile:
+    def _download(self, url: str, directory: Path, params: dict) -> list[MediaFile]:
         params = {**self._params, **params, "outtmpl": str(directory / "%(id)s.%(ext)s")}
         with YoutubeDL(params) as ydl:
             info = ydl.extract_info(url, download=True)
-        return MediaFile(
-            path=Path(info["requested_downloads"][0]["filepath"]),
-            title=info.get("track") or info.get("title") or "",
-            artist=", ".join(info.get("artists") or []) or info.get("uploader"),
-            duration=int(info["duration"]) if info.get("duration") else None,
-            width=info.get("width"),
-            height=info.get("height"),
-        )
+        return [_media_file(video) for video in _videos(info)]
+
+
+def _skip_photos(info: dict, *, incomplete: bool = False) -> str | None:
+    """yt-dlp aborts the whole post on an entry without formats, e.g. a photo in an Instagram carousel."""
+    return "not a video" if "formats" in info and not info["formats"] else None
+
+
+def _videos(info: dict) -> list[dict]:
+    if "entries" not in info:
+        return [info]
+    if info.get("extractor_key") not in MULTI_VIDEO_EXTRACTORS:
+        raise ValueError("Playlists are not supported")
+    videos = [entry for entry in info["entries"] if entry]
+    if not videos:
+        raise ValueError("No videos in this post")
+    return videos
+
+
+def _media_file(info: dict) -> MediaFile:
+    return MediaFile(
+        path=Path(info["requested_downloads"][0]["filepath"]),
+        title=info.get("track") or info.get("title") or "",
+        artist=", ".join(info.get("artists") or []) or info.get("uploader"),
+        duration=int(info["duration"]) if info.get("duration") else None,
+        width=info.get("width"),
+        height=info.get("height"),
+    )
 
 
 def _best_option_per_quality(formats: list[dict], duration: float | None) -> list[VideoOption]:
@@ -110,7 +140,8 @@ def _rank(fmt: dict) -> tuple:
 def _option(quality: int, fmt: dict, duration: float | None, audio_size: int | None) -> VideoOption:
     format_id = fmt["format_id"]
     has_audio = fmt.get("acodec") not in (None, "none")
-    selector = format_id if has_audio else f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio"
+    # The bare format is for silent videos, which have no audio to merge.
+    selector = format_id if has_audio else f"{format_id}+bestaudio[ext=m4a]/{format_id}+bestaudio/{format_id}"
     size = _size(fmt, duration)
     if size is not None and not has_audio:
         size += audio_size or 0

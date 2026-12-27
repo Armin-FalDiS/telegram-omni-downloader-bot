@@ -121,7 +121,7 @@ class OmniBot:
             options = await self._downloader.video_options(request.url)
         except Exception:
             logger.exception("Failed to read formats for %s", request.url)
-            await status.edit_text("Couldn't read this link.")
+            await status.edit_text("Couldn't get a video from this link.")
             return
         fitting = [option for option in options if option.size is None or option.size <= self._config.upload_limit]
         if options and not fitting:
@@ -155,7 +155,7 @@ class OmniBot:
                 write_timeout=UPLOAD_TIMEOUT,
             )
 
-        await self._deliver(request, lambda directory: self._downloader.video(request.url, option, directory), send)
+        await self._deliver(request, lambda directory: self._downloader.videos(request.url, option, directory), send)
 
     async def _send_audio(self, request: Request) -> None:
         async def send(media: MediaFile) -> None:
@@ -168,28 +168,36 @@ class OmniBot:
                 write_timeout=UPLOAD_TIMEOUT,
             )
 
-        await self._deliver(request, lambda directory: self._downloader.audio(request.url, directory), send)
+        async def download(directory: Path) -> list[MediaFile]:
+            return [await self._downloader.audio(request.url, directory)]
+
+        await self._deliver(request, download, send)
 
     async def _deliver(self, request: Request, download, send) -> None:
         status = request.status
         with tempfile.TemporaryDirectory() as directory:
             try:
-                media = await download(Path(directory))
+                files = await download(Path(directory))
             except Exception:
                 logger.exception("Download failed")
                 await status.edit_text("Download failed.")
                 return
-            size = media.path.stat().st_size
-            if size > self._config.upload_limit:
-                await status.edit_text(f"Too large to send ({format_size(size)}).")
+            sizes = {media.path: media.path.stat().st_size for media in files}
+            fitting = [media for media in files if sizes[media.path] <= self._config.upload_limit]
+            if not fitting:
+                await status.edit_text(f"Too large to send ({format_size(min(sizes.values()))}).")
                 return
             await status.edit_text("Uploading…")
             try:
-                await send_with_retries(send, media)
+                for media in fitting:
+                    await send_with_retries(send, media)
             except Exception:
                 logger.exception("Upload failed")
                 await status.edit_text("Upload failed.")
                 return
+        if len(fitting) < len(files):
+            await status.edit_text(f"Sent {len(fitting)} of {len(files)} videos, the rest are too large.")
+            return
         for message in (request.status, request.link):
             with contextlib.suppress(BadRequest):
                 await message.delete()

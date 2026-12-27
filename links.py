@@ -13,6 +13,14 @@ KIND_BY_HOST = {
     "www.youtube.com": LinkKind.VIDEO,
     "m.youtube.com": LinkKind.VIDEO,
     "youtu.be": LinkKind.VIDEO,
+    "instagram.com": LinkKind.VIDEO,
+    "www.instagram.com": LinkKind.VIDEO,
+    "twitter.com": LinkKind.VIDEO,
+    "www.twitter.com": LinkKind.VIDEO,
+    "mobile.twitter.com": LinkKind.VIDEO,
+    "x.com": LinkKind.VIDEO,
+    "www.x.com": LinkKind.VIDEO,
+    "mobile.x.com": LinkKind.VIDEO,
 }
 
 
